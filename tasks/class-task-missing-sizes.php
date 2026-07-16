@@ -254,31 +254,68 @@ class WPSFC_Task_Missing_Sizes {
         if (!function_exists('getimagesizefromstring')) return null;
 
         $clean = WPSFC_Utils::strip_fragment($url);
+        // Normalize protocol-relative URLs (//host/img.jpg) so they can be fetched.
+        if (strpos($clean, '//') === 0) {
+            $clean = 'https:' . $clean;
+        }
         if (!preg_match('~^https?://~i', $clean)) return null;
 
+        // First try a cheap ranged request (image header only). If the host does
+        // not honor Range, rejects it (403/416/501), or the partial body cannot
+        // be decoded, fall back to a full GET before giving up.
+        $dims = $this->remote_dims_request($clean, true);
+        if ($dims === null) {
+            $dims = $this->remote_dims_request($clean, false);
+        }
+
+        if ($dims !== null && !empty($this->runtime['verbose'])) {
+            $this->log("Remote dims resolved url={$clean} {$dims['width']}x{$dims['height']}");
+        }
+
+        return $dims;
+    }
+
+    private function remote_dims_request(string $url, bool $useRange): ?array {
         $timeout = (int)($this->runtime['remote_timeout'] ?? 10);
         if ($timeout <= 0) $timeout = 10;
+
+        $headers = [
+            // Browser-like identity avoids 403s from hosts with hotlink protection.
+            'User-Agent' => 'Mozilla/5.0 (compatible; WPSFC/1.0; +' . home_url('/') . ')',
+            'Referer'    => home_url('/'),
+            'Accept'     => 'image/avif,image/webp,image/*,*/*;q=0.8',
+        ];
+        if ($useRange) {
+            // Fetch only the first chunk; enough to read the image header of
+            // common raster formats without downloading the whole file.
+            $headers['Range'] = 'bytes=0-131071';
+        }
 
         $args = [
             'timeout'     => $timeout,
             'redirection' => 3,
             'sslverify'   => true,
-            // Fetch only the first chunk; enough to read the image header of
-            // common raster formats without downloading the whole file.
-            'headers'     => ['Range' => 'bytes=0-131071'],
+            'headers'     => $headers,
         ];
 
-        $response = wp_safe_remote_get($clean, $args);
+        $response = wp_safe_remote_get($url, $args);
         if (is_wp_error($response)) {
             if (!empty($this->runtime['verbose'])) {
-                $this->log('Remote dims fetch failed url=' . $clean . ': ' . $response->get_error_message());
+                $mode = $useRange ? 'ranged' : 'full';
+                $this->log("Remote dims fetch failed ({$mode}) url={$url}: " . $response->get_error_message());
             }
             return null;
         }
 
         $code = (int) wp_remote_retrieve_response_code($response);
         // 200 OK (full body) or 206 Partial Content (Range honored).
-        if ($code !== 200 && $code !== 206) return null;
+        if ($code !== 200 && $code !== 206) {
+            if (!empty($this->runtime['verbose'])) {
+                $mode = $useRange ? 'ranged' : 'full';
+                $this->log("Remote dims fetch non-2xx ({$mode}) url={$url}: HTTP {$code}");
+            }
+            return null;
+        }
 
         $body = (string) wp_remote_retrieve_body($response);
         if ($body === '') return null;
@@ -288,9 +325,6 @@ class WPSFC_Task_Missing_Sizes {
             $w = (int)$info[0];
             $h = (int)$info[1];
             if ($w > 0 && $h > 0) {
-                if (!empty($this->runtime['verbose'])) {
-                    $this->log("Remote dims resolved url={$clean} {$w}x{$h}");
-                }
                 return ['width' => $w, 'height' => $h];
             }
         }

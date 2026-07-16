@@ -37,6 +37,7 @@ class WPSFC_Task_Missing_Sizes {
         $fromKey = $this->pick_header_key($h, ['From', 'Source', 'Address']);
         $toKey = $this->pick_header_key($h, ['To', 'Destination', 'Target']);
         $pathTypeKey = $this->pick_header_key($h, ['Path Type']);
+        $typeKey = $this->pick_header_key($h, ['Type']);
 
         if ($fromKey === '') throw new RuntimeException('CSV missing required column: From');
         if ($toKey === '') throw new RuntimeException('CSV missing required column: To');
@@ -66,9 +67,12 @@ class WPSFC_Task_Missing_Sizes {
                 $source = trim($row[$fromKey] ?? '');
                 $dest = trim($row[$toKey] ?? '');
                 $pathType = ($pathTypeKey !== '') ? trim($row[$pathTypeKey] ?? '') : '';
+                $type = ($typeKey !== '') ? strtolower(trim($row[$typeKey] ?? '')) : '';
 
                 if ($source === '' || $dest === '') continue;
-                if (!WPSFC_Utils::is_image_url($dest)) {
+                // Accept by file extension OR when the crawler explicitly typed the
+                // row as an image (covers extensionless CDN URLs like Google's docsz).
+                if (!WPSFC_Utils::is_image_url($dest) && $type !== 'image') {
                     $skipped_not_image++;
                     continue;
                 }
